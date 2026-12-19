@@ -356,7 +356,11 @@ pub fn settings_section(ix: &Index<'_>) -> Found<Section> {
 
    let func = ix
       .literal(b"privacy-loading")
-      .one("settings page loading ids load")?;
+      .one("settings page loading ids load")
+      .or_else(|_| {
+         ix.literal(b"billing-loading")
+            .one("settings page loading ids load")
+      })?;
    // The hidden return pointer takes the first argument register on x86-64
    // and x8 on arm64, so `self` arrives second or first.
    let this = ix.isa.slot_arg(0).ok_or("no self register")?;

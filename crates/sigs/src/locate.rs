@@ -2451,9 +2451,12 @@ pub fn windows_restart_script(image: &Image<'_>) -> Found<usize> {
 pub fn access_gate<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    const STUB: usize = 64;
 
-   let page = ix
+   let Ok(page) = ix
       .literal(b"desktop_access_gate_blocked")
-      .one("access gate page")?;
+      .one("access gate page")
+   else {
+      return gate_read_from_entity(ix);
+   };
    let reads = page
       .calls()
       .windows(2)
@@ -2466,6 +2469,26 @@ pub fn access_gate<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
       .collect::<Vec<Func<'ix>>>();
 
    crate::one("access gate read", &reads).or_else(|_| gate_read_by_cmp(ix, &page))
+}
+
+/// Fallback when the blocked page no longer loads `desktop_access_gate_blocked`
+/// (2.0.101989): the one caller of a `ClientAccessGate` entity helper whose own
+/// callers compare its returned enum with 2 ("no gate").
+fn gate_read_from_entity<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
+   let mut reads = ix
+      .literal(b"ClientAccessGate")
+      .callers()
+      .into_iter()
+      .filter(|func| {
+         func
+            .callers()
+            .into_iter()
+            .any(|caller| gate_read_by_cmp(ix, &caller).is_ok_and(|read| read.start == func.start))
+      })
+      .collect::<Vec<Func<'ix>>>();
+   reads.sort_unstable_by_key(|func| func.start);
+   reads.dedup_by_key(|func| func.start);
+   crate::one("access gate read", &reads)
 }
 
 /// The gate read where the `access(..) != 2` test is inlined into the page:
@@ -2483,10 +2506,17 @@ fn gate_read_by_cmp<'ix>(ix: &'ix Index<'ix>, page: &Func<'ix>) -> Found<Func<'i
          let Op::Call(target) = step.op else {
             return None;
          };
-         let next = steps.get(at + 1)?;
+         // Windows SEH emits a single nop between an unwinding call and the
+         // instruction that inspects its return register.
+         let after = if steps.get(at + 1).is_some_and(is_x86_nop) {
+            at + 2
+         } else {
+            at + 1
+         };
+         let next = steps.get(after)?;
          let tested = match zero_extend(next) {
             Some((dst, src)) if src == ret => {
-               matches!(steps.get(at + 2)?.op, Op::Cmp { reg, value: 2 } if reg == dst)
+               matches!(steps.get(after + 1)?.op, Op::Cmp { reg, value: 2 } if reg == dst)
             },
             _ => matches!(next.op, Op::Cmp { reg, value: 2 } if reg == ret),
          };
@@ -2511,6 +2541,16 @@ fn zero_extend(step: &Step) -> Option<(Reg, Reg)> {
       return None;
    }
    Some((u8::try_from(word & 0x1F).ok()?, u8::try_from((word >> 5) & 0x1F).ok()?))
+}
+
+#[cfg(desktop_locators)]
+const fn is_x86_nop(step: &Step) -> bool {
+   matches!(step.native, Native::X86(iced_x86::Mnemonic::Nop))
+}
+
+#[cfg(not(desktop_locators))]
+const fn is_x86_nop(_step: &Step) -> bool {
+   false
 }
 
 /// `mov w0, #2; ret`, the access read answering "no gate".
