@@ -54,13 +54,6 @@ pub struct SvgBuilders {
 /// and `into_any` the last call writing the function's own return slot. A
 /// style setter on the way loads the style box from the `Svg` it takes.
 pub fn svg_builders(ix: &Index<'_>) -> Found<SvgBuilders> {
-   /// How many calls after `path` a style setter comes.
-   const SETTERS: usize = 6;
-   const HEAD: usize = 16;
-   let isa = ix.isa;
-   let (Some(first), Some(second), Some(size_arg)) = (isa.arg(0), isa.arg(1), isa.arg(2)) else {
-      return Err("no argument registers".to_owned());
-   };
    let mut draws = ix
       .text(BUNDLED_SVG)
       .into_iter()
@@ -68,7 +61,24 @@ pub fn svg_builders(ix: &Index<'_>) -> Found<SvgBuilders> {
       .filter_map(|(site, _)| Some((ix.function(site)?, site)))
       .collect::<Vec<_>>();
    draws.dedup_by_key(|(func, _)| func.start);
-   let (func, load) = one("bundled SVG draw", &draws)?;
+   if draws.len() == 1 {
+      return decode_svg_builders(ix, draws[0].0, draws[0].1);
+   }
+   let found = draws
+      .into_iter()
+      .filter_map(|(func, load)| decode_svg_builders(ix, func, load).ok())
+      .collect::<Vec<_>>();
+   one("bundled SVG draw", &found)
+}
+
+fn decode_svg_builders(ix: &Index<'_>, func: Func<'_>, load: usize) -> Found<SvgBuilders> {
+   /// How many calls after `path` a style setter comes.
+   const SETTERS: usize = 6;
+   const HEAD: usize = 16;
+   let isa = ix.isa;
+   let (Some(first), Some(second), Some(size_arg)) = (isa.arg(0), isa.arg(1), isa.arg(2)) else {
+      return Err("no argument registers".to_owned());
+   };
    // macOS arm64 sets up a call's return slot and arguments in outlined stubs,
    // so a stub can be the first call after the path load.
    let steps = func.flat_steps();
